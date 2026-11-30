@@ -2006,14 +2006,15 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) audio.pause();
   else sonar();
 });
-/* ===== SALA DE REBOTE (físicas con Matter.js) ===== */
-const { Engine, Bodies, Body, Composite, Mouse, MouseConstraint } = Matter;
+/* ===== MESA NUMISMÁTICA / SALA DE REBOTE (físicas realistas con Matter.js) ===== */
+const { Engine, Bodies, Body, Composite, Mouse, MouseConstraint, Events } =
+  Matter;
 const arena = $("#arena");
 const engine = Engine.create();
-engine.gravity.y = 1;
+engine.gravity.y = 0.85; // Gravedad ligeramente más natural para apreciar el planeo
 
-const piezas = []; // { body, el, w, h }
-const MAX_PIEZAS = 80; // si pasa de aquí, se borran las más viejas
+const piezas = []; // { body, el, w, h, it, lado, fase }
+const MAX_PIEZAS = 65;
 let paredes = [];
 
 function crearParedes() {
@@ -2021,9 +2022,9 @@ function crearParedes() {
   const W = arena.clientWidth,
     H = arena.clientHeight,
     g = 200;
-  const opt = { isStatic: true, friction: 0.3 };
+  const opt = { isStatic: true, friction: 0.75, restitution: 0.2 };
   paredes = [
-    Bodies.rectangle(W / 2, H + g / 2, W + 2 * g, g, opt), // piso
+    Bodies.rectangle(W / 2, H + g / 2, W + 2 * g, g, opt), // piso (paño de mesa)
     Bodies.rectangle(-g / 2, H / 2, g, H * 4, opt), // pared izquierda
     Bodies.rectangle(W + g / 2, H / 2, g, H * 4, opt), // pared derecha
   ];
@@ -2032,39 +2033,63 @@ function crearParedes() {
 crearParedes();
 new ResizeObserver(crearParedes).observe(arena);
 
-function soltarPieza(x = 40 + Math.random() * (arena.clientWidth - 80)) {
+function soltarPieza(x = 55 + Math.random() * (arena.clientWidth - 110)) {
   const it = ITEMS[Math.floor(Math.random() * ITEMS.length)];
-  const lado = Math.random() < 0.5 ? "a" : "r"; // anverso o reverso
+  let lado = Math.random() < 0.5 ? "a" : "r";
   const esMoneda = it.t === "coin";
-  const w = esMoneda ? 64 : 112;
-  const h = esMoneda ? 64 : 70;
+  const w = esMoneda ? 60 : 116;
+  const h = esMoneda ? 60 : 68;
 
+  // Metal denso con rebote seco vs. papel ligero con alta resistencia al aire
   const body = esMoneda
     ? Bodies.circle(x, -40, w / 2, {
-        restitution: 0.55,
-        friction: 0.15,
+        restitution: 0.34, // Rebote metálico realista (no pelota de goma)
+        friction: 0.45,
         frictionAir: 0.004,
-        density: 0.004,
+        density: 0.0085, // 10x más pesada que el papel: desplaza billetes al caer
       })
     : Bodies.rectangle(x, -40, w, h, {
-        restitution: 0.15,
-        friction: 0.5,
-        frictionAir: 0.03,
-        density: 0.0012,
-        chamfer: { radius: 6 },
+        restitution: 0.05, // El papel casi no rebota
+        friction: 0.8, // No desliza como hielo sobre otros billetes
+        frictionAir: 0.065, // Alta resistencia aerodinámica
+        density: 0.0008,
+        chamfer: { radius: 4 },
       });
-  Body.setAngle(body, Math.random() * Math.PI);
-  Body.setVelocity(body, { x: (Math.random() - 0.5) * 4, y: 0 });
-  Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.3);
+
+  Body.setAngle(
+    body,
+    esMoneda ? Math.random() * Math.PI * 2 : (Math.random() - 0.5) * 0.5,
+  );
+  Body.setVelocity(body, { x: (Math.random() - 0.5) * 2.5, y: 0 });
+  Body.setAngularVelocity(
+    body,
+    esMoneda ? (Math.random() - 0.5) * 0.25 : (Math.random() - 0.5) * 0.05,
+  );
 
   const el = document.createElement("div");
-  el.className = "pz";
+  el.className = "pz " + it.t;
   el.style.width = w + "px";
-  el.innerHTML = face(it, lado); // usa tus imágenes si las pusiste en IMAGENES
-  arena.appendChild(el);
+  el.style.cursor = "grab";
+  el.innerHTML = face(it, lado);
 
+  // Clic rápido sin arrastrar: voltea anverso / reverso
+  let px0 = 0,
+    py0 = 0;
+  el.addEventListener("pointerdown", (e) => {
+    px0 = e.clientX;
+    py0 = e.clientY;
+  });
+  el.addEventListener("pointerup", (e) => {
+    if (Math.hypot(e.clientX - px0, e.clientY - py0) < 6) {
+      lado = lado === "a" ? "r" : "a";
+      el.innerHTML = face(it, lado);
+      Body.setAngularVelocity(body, (Math.random() - 0.5) * 0.15);
+    }
+  });
+
+  arena.appendChild(el);
   Composite.add(engine.world, body);
-  piezas.push({ body, el, w, h });
+  piezas.push({ body, el, w, h, it, fase: Math.random() * Math.PI * 2 });
 
   if (piezas.length > MAX_PIEZAS) {
     const v = piezas.shift();
@@ -2073,8 +2098,32 @@ function soltarPieza(x = 40 + Math.random() * (arena.clientWidth - 80)) {
   }
 }
 
+// Simulación de sustentación y planeo en zigzag para billetes en caída
+Events.on(engine, "beforeUpdate", () => {
+  const t = engine.timing.timestamp * 0.0045;
+  for (let i = 0; i < piezas.length; i++) {
+    const p = piezas[i];
+    if (p.it.t !== "note") continue;
+    const { body, fase } = p;
+    // Si el billete está cayendo o en el aire (velocidad vertical > 0.35)
+    if (body.velocity.y > 0.35) {
+      const oscilacion = Math.sin(t + fase);
+      // Empuje lateral suave + ligera sustentación hacia arriba
+      Body.applyForce(body, body.position, {
+        x: oscilacion * 0.00014,
+        y: -0.00009 * Math.abs(oscilacion),
+      });
+      // Torque suave para que se balancee como una hoja al planear
+      Body.setAngularVelocity(
+        body,
+        body.angularVelocity * 0.92 + oscilacion * 0.0035,
+      );
+    }
+  }
+});
+
 $("#soltar").onclick = () => {
-  for (let i = 0; i < 12; i++) setTimeout(() => soltarPieza(), i * 90);
+  for (let i = 0; i < 12; i++) setTimeout(() => soltarPieza(), i * 110);
 };
 $("#limpiar").onclick = () => {
   piezas.forEach((p) => {
@@ -2088,10 +2137,10 @@ $("#limpiar").onclick = () => {
 const mouse = Mouse.create(arena);
 ["wheel", "mousewheel", "DOMMouseScroll"].forEach((ev) =>
   arena.removeEventListener(ev, mouse.mousewheel),
-); // para que la rueda siga haciendo scroll de la página
+);
 const mc = MouseConstraint.create(engine, {
   mouse,
-  constraint: { stiffness: 0.2, damping: 0.1, render: { visible: false } },
+  constraint: { stiffness: 0.22, damping: 0.12, render: { visible: false } },
 });
 Composite.add(engine.world, mc);
 
@@ -2101,13 +2150,273 @@ let ultimo = performance.now();
   const dt = Math.min(t - ultimo, 32);
   ultimo = t;
   Engine.update(engine, dt);
-  piezas.forEach(({ body, el, w, h }) => {
-    el.style.transform = `translate(${body.position.x - w / 2}px, ${body.position.y - h / 2}px) rotate(${body.angle}rad)`;
-  });
+  for (let i = 0; i < piezas.length; i++) {
+    const { body, el, w, h } = piezas[i];
+    el.style.transform = `translate3d(${body.position.x - w / 2}px, ${body.position.y - h / 2}px, 0) rotate(${body.angle}rad)`;
+  }
   requestAnimationFrame(bucle);
 })(performance.now());
 
-// Opcional: que caigan 8 piezas al cargar
+// Lluvia inicial al cargar
 setTimeout(() => {
-  for (let i = 0; i < 8; i++) setTimeout(() => soltarPieza(), i * 120);
+  for (let i = 0; i < 8; i++) setTimeout(() => soltarPieza(), i * 130);
 }, 600);
+
+/* ===== LABORATORIO DE AUTENTICIDAD ($50.000 ACTUALIZADO) ===== */
+(() => {
+  const inspector = $("#bill-inspector");
+  if (!inspector) return;
+
+  const card = $("#bill-card");
+  const img = $("#bill-img");
+  const pinsWrap = $("#bill-pins");
+  const glare = $("#fx-glare");
+  const birdFx = $(".fx-hummingbird");
+
+  // Pega aquí los nombres de tus imágenes UV cuando las tengas en assets/billetes/
+  const RUTAS_BILLETE = {
+    a: {
+      normal: "assets/billetes/Billete_50000_pesos_Gabriel.jpg",
+      uv: "assets/billetes/Billete_50000_pesos_Gabriel_UV.png", // <-- tu foto UV anverso
+    },
+    r: {
+      normal: "assets/billetes/Billete_50000_pesos_Gabriel_Reverso.jpg",
+      uv: "assets/billetes/Billete_50000_pesos_Gabriel_Reverso_UV.jpg", // <-- tu foto UV reverso
+    },
+  };
+
+  const PUNTOS = [
+    // ===== ANVERSO (5 PUNTOS) =====
+    {
+      id: "relieve",
+      lado: "a",
+      x: 68,
+      y: 46,
+      modo: "normal",
+      paso: "1 · MIRE Y TOQUE (Relieve en alto contraste)",
+      titulo: "Retrato de Gabriel García Márquez y textos en alto relieve",
+      desc: "Pasa la yema de los dedos sobre el rostro del escritor, el número «50», las firmas y el texto «BANCO DE LA REPÚBLICA». En todo billete auténtico estas zonas tienen relieve perceptible al tacto.",
+      tip: "En los falsos impresos en impresora común, la superficie se siente completamente lisa y sin textura.",
+    },
+    {
+      id: "colibri",
+      lado: "a",
+      x: 34,
+      y: 34,
+      modo: "normal",
+      paso: "2 · GIRE (Tinta de cambio de color)",
+      titulo: "Colibrí picando una flor (Verde a Azul)",
+      desc: "Inclina el billete (pasa el cursor sobre la imagen para probarlo). El colibrí presenta un efecto óptico brillante que cambia de color verde a azul.",
+      tip: "Todos los billetes de la familia actual tienen una figura que cambia de color al inclinarlos.",
+    },
+    {
+      id: "marca_agua",
+      lado: "a",
+      x: 19,
+      y: 50,
+      modo: "trasluz",
+      paso: "3 · LEVANTE (Marca de agua a trasluz)",
+      titulo: "Rostro de Gabo y número «50» visibles a trasluz",
+      desc: "Al poner el billete contra la luz, en la zona izquierda aparece con nitidez el rostro de Gabriel García Márquez con efecto tridimensional y el número «50».",
+      tip: "En un billete falso la marca de agua suele estar impresa encima y se nota sin necesidad de luz trasera.",
+    },
+    {
+      id: "hilo",
+      lado: "a",
+      x: 39,
+      y: 65,
+      modo: "trasluz",
+      paso: "4 · LEVANTE Y GIRE (Hilo de seguridad)",
+      titulo: "Cinta de seguridad con texto «BRC» y silueta de caracol",
+      desc: "Al girarlo cambia de tono cobrizo a verde, y al levantarlo a trasluz se observa como una cinta continua con las siglas «BRC» y la silueta de un caracol.",
+      tip: "Verifica que la cinta esté incrustada dentro del papel algodón y no pegada por encima.",
+    },
+    {
+      id: "uv",
+      lado: "a",
+      x: 78,
+      y: 22,
+      modo: "uv",
+      paso: "5 · COMPRUEBE (Reacción a luz ultravioleta)",
+      titulo: "Fibrillas y tintas fluorescentes bajo luz UV",
+      desc: "Bajo luz ultravioleta el papel algodón permanece oscuro, mientras que pequeñas fibrillas repartidas al azar, el hilo, la serie y detalles gráficos brillan en amarillo y verde.",
+      tip: "El papel común de oficina brilla en tono blanco/azulado bajo luz UV; el billete auténtico no.",
+    },
+
+    // ===== REVERSO (4 PUNTOS) =====
+    {
+      id: "reverso_relieve",
+      lado: "r",
+      x: 46,
+      y: 52,
+      modo: "normal",
+      paso: "6 · MIRE Y TOQUE (Ciudad Perdida y Tayrona)",
+      titulo: "Ciudad Perdida e indígenas Tayrona en alto relieve",
+      desc: "En el centro del reverso se aprecian las terrazas de Ciudad Perdida (Sierra Nevada de Santa Marta) y dos indígenas Tayrona con trazo fino y relieve palpable en el grabado principal.",
+      tip: "Las líneas del grabado deben verse nítidas y continuas; en billetes falsos se ven borrosas o hechas de puntos.",
+    },
+    {
+      id: "reverso_microtexto",
+      lado: "r",
+      x: 68,
+      y: 68,
+      modo: "normal",
+      paso: "7 · COMPRUEBE CON LUPA (Microtextos del Nobel)",
+      titulo: "Fragmentos de «La soledad de América Latina» en microtexto",
+      desc: "En varias franjas y líneas del reverso están impresos en tamaño microscópico fragmentos del discurso de aceptación del Premio Nobel de Literatura de Gabriel García Márquez y el texto «BRC».",
+      tip: "Con una lupa de aumento se leen las palabras con total claridad; las impresoras falsas no logran definir letras tan pequeñas.",
+    },
+    {
+      id: "reverso_trasluz",
+      lado: "r",
+      x: 81,
+      y: 48,
+      modo: "trasluz",
+      paso: "8 · LEVANTE (Imagen coincidente y marca de agua)",
+      titulo: "Caracol burgao coincidente y marca de agua por detrás",
+      desc: "Al mirar el reverso a trasluz, la figura del caracol burgao y el texto «BRC» de la esquina superior completan exactamente las partes impresas en el anverso, y se observa la marca de agua de Gabo.",
+      tip: "Si las mitades del caracol o de las letras «BRC» no encajan con precisión milimétrica a trasluz, es falso.",
+    },
+    {
+      id: "reverso_uv",
+      lado: "r",
+      x: 28,
+      y: 36,
+      modo: "uv",
+      paso: "9 · COMPRUEBE (Fluorescencia UV en el reverso)",
+      titulo: "Fibrillas y zonas fluorescentes traseras bajo luz UV",
+      desc: "Al iluminar el reverso con luz ultravioleta, el fondo del papel permanece opaco mientras destellan fibrillas de seguridad y elementos gráficos en tonos verde y amarillo neón.",
+      tip: "Comprueba siempre ambas caras bajo luz UV: en falsificaciones suele brillar todo el papel o faltar la fluorescencia trasera.",
+    },
+  ];
+
+  let ladoActual = "a";
+  let modoActual = "normal";
+  const verificados = new Set();
+
+  function actualizarImagen() {
+    const rutas = RUTAS_BILLETE[ladoActual];
+    if (modoActual === "uv" && rutas.uv) {
+      img.onerror = () => {
+        img.onerror = null;
+        img.src = rutas.normal; // si aún no has guardado la foto UV, usa la normal sin romperse
+      };
+      img.src = rutas.uv;
+    } else {
+      img.onerror = null;
+      img.src = rutas.normal;
+    }
+  }
+
+  function setModo(modo) {
+    modoActual = modo;
+    inspector.className = "bill-inspector mode-" + modo;
+    document.querySelectorAll(".lab-mode").forEach((b) => {
+      b.classList.toggle("active", b.dataset.mode === modo);
+    });
+    actualizarImagen();
+  }
+
+  function renderPins() {
+    pinsWrap.innerHTML = "";
+    PUNTOS.filter((p) => p.lado === ladoActual).forEach((p, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bill-pin" + (verificados.has(p.id) ? " checked" : "");
+      btn.dataset.id = p.id;
+      btn.style.left = p.x + "%";
+      btn.style.top = p.y + "%";
+      btn.textContent = idx + 1;
+      btn.title = p.titulo;
+      btn.onclick = () => seleccionarPunto(p, btn);
+      pinsWrap.appendChild(btn);
+    });
+  }
+
+  function seleccionarPunto(p, btnEl, conservarModo = false) {
+    if (ladoActual !== p.lado) {
+      ladoActual = p.lado;
+      renderPins();
+      btnEl = pinsWrap.querySelector(`[data-id="${p.id}"]`);
+    }
+    if (!conservarModo) {
+      setModo(p.modo);
+    } else {
+      actualizarImagen();
+    }
+
+    verificados.add(p.id);
+    $("#lab-cnt").textContent = verificados.size;
+
+    document
+      .querySelectorAll(".bill-pin")
+      .forEach((b) => b.classList.remove("selected"));
+    if (btnEl) btnEl.classList.add("selected", "checked");
+
+    $("#lab-step").textContent = p.paso;
+    $("#lab-title").textContent = p.titulo;
+    $("#lab-desc").textContent = p.desc;
+    $("#lab-tip").innerHTML = `💡 <b>¿Cómo detectar un falso?</b> ${p.tip}`;
+  }
+
+  // Voltear entre anverso y reverso conservando el modo de luz actual (Normal, Trasluz o UV)
+  $("#lab-flip").onclick = () => {
+    ladoActual = ladoActual === "a" ? "r" : "a";
+    actualizarImagen();
+    renderPins();
+    const puntoAcorde =
+      PUNTOS.find((p) => p.lado === ladoActual && p.modo === modoActual) ||
+      PUNTOS.find((p) => p.lado === ladoActual);
+    if (puntoAcorde) {
+      const btn = pinsWrap.querySelector(`[data-id="${puntoAcorde.id}"]`);
+      seleccionarPunto(puntoAcorde, btn, true); // true = NO cambia tu modo de luz actual
+    }
+  };
+
+  // Botones de luz (Normal / Trasluz / UV)
+  document.querySelectorAll(".lab-mode").forEach((btn) => {
+    btn.onclick = () => setModo(btn.dataset.mode);
+  });
+
+  // Voltear entre anverso y reverso
+  $("#lab-flip").onclick = () => {
+    ladoActual = ladoActual === "a" ? "r" : "a";
+    actualizarImagen();
+    renderPins();
+    const primeroDelLado = PUNTOS.find((p) => p.lado === ladoActual);
+    if (primeroDelLado) seleccionarPunto(primeroDelLado, pinsWrap.firstChild);
+  };
+
+  // Clic en las tarjetas de los 5 pasos universales
+  document.querySelectorAll(".step-card").forEach((cardStep) => {
+    cardStep.onclick = () => {
+      const target = PUNTOS.find((p) => p.id === cardStep.dataset.jump);
+      if (target) {
+        seleccionarPunto(target);
+        inspector.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    };
+  });
+
+  // Inclinación 3D al mover el cursor/dedo
+  inspector.addEventListener("pointermove", (e) => {
+    const r = card.getBoundingClientRect();
+    const nx = (e.clientX - r.left) / r.width - 0.5;
+    const ny = (e.clientY - r.top) / r.height - 0.5;
+    card.style.transform = `rotateY(${nx * 16}deg) rotateX(${-ny * 14}deg)`;
+    glare.style.opacity = "1";
+    glare.style.background = `linear-gradient(${115 + nx * 60}deg, transparent 25%, rgba(255,255,255,0.28) 50%, transparent 75%)`;
+    if (birdFx && ladoActual === "a" && modoActual === "normal") {
+      birdFx.style.opacity = "0.85";
+      birdFx.style.filter = `hue-rotate(${Math.round(nx * 140)}deg) brightness(1.3)`;
+    }
+  });
+
+  inspector.addEventListener("pointerleave", () => {
+    card.style.transform = "rotateY(0deg) rotateX(0deg)";
+    glare.style.opacity = "0";
+    if (birdFx) birdFx.style.opacity = "0.25";
+  });
+
+  renderPins();
+})();
