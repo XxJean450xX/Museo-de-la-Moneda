@@ -28,6 +28,40 @@
   --card: #43315c;
   --sh: #120a1c;
 }
+
+.arena {
+  position: relative;
+  height: 420px;
+  border: 2px solid var(--c);
+  border-radius: 10px;
+  overflow: hidden;
+  background: rgba(0, 0, 0, 0.06);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pz {
+  position: absolute;
+  left: 0;
+  top: 0;
+  cursor: grab;
+  will-change: transform;
+  touch-action: none;
+}
+.pz:active {
+  cursor: grabbing;
+}
+.pz svg {
+  width: 100%;
+  display: block;
+  filter: drop-shadow(0 4px 4px rgba(0, 0, 0, 0.35));
+  pointer-events: none;
+}
+@media (max-width: 600px) {
+  .arena {
+    height: 320px;
+  }
+}
 * {
   box-sizing: border-box;
 }
