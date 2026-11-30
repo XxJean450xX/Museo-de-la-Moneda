@@ -111,8 +111,8 @@ const IMAGENES = {
     r: "billetes/billete_5000_pesos_oro_Rafael_nuñez_Reverso.jpg",
   },
   billete_50000_gabo_2016: {
-    a: "billetes/Billete_50000_pesos_Gabriel.png",
-    r: "billetes/Billete_50000_pesos_Gabriel_Reverso.png",
+    a: "billetes/Billete_50000_pesos_Gabriel.jpg",
+    r: "billetes/Billete_50000_pesos_Gabriel_Reverso.jpg",
   },
   billete_2000_debora_arango_2016: {
     a: "billetes/Billete_de_2.000_Pesos_Débora_Arango_y_Caño_Cristales.jpg",
